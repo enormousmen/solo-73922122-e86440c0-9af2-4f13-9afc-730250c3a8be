@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>旧库备份交付平台</title>
+<style>
+  :root { --bd:#d9dee5; --bg:#f5f7fa; --pri:#1f6feb; --ok:#1a7f37; --warn:#bf6700; --err:#c0392b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "PingFang SC","Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:#1f2933; }
+  header { background:#10243e; color:#fff; padding:16px 24px; }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:4px 0 0; font-size:13px; opacity:.75; }
+  main { max-width:1080px; margin:20px auto; padding:0 16px; display:grid; gap:16px; }
+  .card { background:#fff; border:1px solid var(--bd); border-radius:10px; padding:18px; }
+  .card h2 { margin:0 0 12px; font-size:16px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--bd); vertical-align:middle; }
+  th { color:#52606d; font-weight:600; background:#fafbfc; }
+  input, select, button { font-size:13px; padding:8px 10px; border:1px solid var(--bd); border-radius:6px; }
+  input, select { min-width:200px; }
+  button { cursor:pointer; background:#fff; }
+  button.primary { background:var(--pri); color:#fff; border-color:var(--pri); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  .tag { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; }
+  .tag.running   { background:#ddf4ff; color:#0969da; }
+  .tag.paused    { background:#fff8c5; color:var(--warn); }
+  .tag.publishing{ background:#f3e8ff; color:#8250df; }
+  .tag.published { background:#dafbe1; color:var(--ok); }
+  .tag.failed    { background:#ffebe9; color:var(--err); }
+  .tag.revoked   { background:#f0f0f0; color:#777; }
+  .bar { width:160px; height:8px; background:#e6e9ee; border-radius:999px; overflow:hidden; display:inline-block; vertical-align:middle; }
+  .bar > i { display:block; height:100%; background:var(--pri); }
+  .muted { color:#7b8794; font-size:12px; }
+  .msg { font-size:13px; margin-top:8px; min-height:18px; }
+  .msg.err { color:var(--err); } .msg.ok { color:var(--ok); }
+  code { background:#f0f2f5; padding:1px 6px; border-radius:4px; }
+  a.dl { color:var(--pri); text-decoration:none; font-weight:600; }
+  .chips span { display:inline-block; background:#f0f2f5; border-radius:999px; padding:3px 10px; margin:0 6px 6px 0; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>旧库备份交付平台</h1>
+  <p>面向质检的 SQLite 备份交付：注销登记 · 备份生成（支持暂停/继续）· 安全下载</p>
+</header>
+<main>
+
+  <section class="card">
+    <h2>1. 客户注销登记</h2>
+    <div class="row">
+      <input id="deregCode" placeholder="客户编号，如 C0007">
+      <select id="deregBackup">
+        <option value="">（不校验备份，直接登记）</option>
+      </select>
+      <button class="primary" onclick="deregister()">登记注销</button>
+    </div>
+    <div id="deregMsg" class="msg"></div>
+    <div class="muted">已注销客户：</div>
+    <div id="deregList" class="chips"></div>
+  </section>
+
+  <section class="card">
+    <h2>2. 源备份与交付生成</h2>
+    <table>
+      <thead><tr><th>备份编号</th><th>文件路径</th><th>SHA256（源备份）</th><th>操作</th></tr></thead>
+      <tbody id="backupRows"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>3. 交付任务</h2>
+    <table>
+      <thead><tr>
+        <th>#</th><th>备份</th><th>状态</th><th>阶段/进度</th><th>信息</th><th>下载</th><th>操作</th>
+      </tr></thead>
+      <tbody id="jobRows"></tbody>
+    </table>
+    <p class="muted">规则：发布时已注销客户及其号码不出现在交付文件中；发布后再注销的，凡仍含该客户的交付立即停供，旧链接失效；生成失败不发布半成品，可重新生成。</p>
+  </section>
+
+</main>
+
+<script>
+const STATUS_LABEL = {running:"生成中", paused:"已暂停", publishing:"发布中",
+  published:"已发布", failed:"失败", revoked:"已停供"};
+
+async function api(url, method="GET", body) {
+  const opt = {method, headers:{"Content-Type":"application/json"}};
+  if (body) opt.body = JSON.stringify(body);
+  const r = await fetch(url, opt);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ("请求失败 " + r.status));
+  return data;
+}
+
+function showMsg(id, text, ok=true) {
+  const el = document.getElementById(id);
+  el.textContent = text;
+  el.className = "msg " + (ok ? "ok" : "err");
+}
+
+async function deregister() {
+  const code = document.getElementById("deregCode").value.trim();
+  const backup_id = document.getElementById("deregBackup").value;
+  if (!code) { showMsg("deregMsg", "请输入客户编号", false); return; }
+  try {
+    const d = await api("/api/deregister", "POST", {customer_code: code, backup_id});
+    showMsg("deregMsg",
+      `已登记注销 ${d.customer_code}` +
+      (d.revoked_jobs.length ? `；同时停供交付任务：${d.revoked_jobs.join(", ")}` : "；当前无受影响的已发布交付"));
+    document.getElementById("deregCode").value = "";
+    refresh();
+  } catch (e) { showMsg("deregMsg", e.message, false); }
+}
+
+async function createJob(backupId) {
+  try { await api("/api/jobs", "POST", {backup_id: backupId}); refresh(); }
+  catch (e) { alert(e.message); }
+}
+async function pauseJob(id) {
+  try { await api(`/api/jobs/${id}/pause`, "POST"); refresh(); }
+  catch (e) { alert(e.message); }
+}
+async function resumeJob(id) {
+  try { await api(`/api/jobs/${id}/resume`, "POST"); refresh(); }
+  catch (e) { alert(e.message); }
+}
+
+async function refresh() {
+  let s;
+  try { s = await api("/api/state"); } catch (e) { return; }
+
+  // 注销区
+  const sel = document.getElementById("deregBackup");
+  sel.innerHTML = '<option value="">（不校验备份，直接登记）</option>' +
+    s.backups.map(b => `<option value="${b.id}">${b.backup_code}</option>`).join("");
+  document.getElementById("deregList").innerHTML =
+    s.deregistered.map(c => `<span>${c}</span>`).join("") ||
+    '<span class="muted">暂无</span>';
+
+  // 备份区
+  document.getElementById("backupRows").innerHTML = s.backups.map(b => `
+    <tr>
+      <td><code>${b.backup_code}</code></td>
+      <td class="muted">${b.file_path}</td>
+      <td class="muted">${b.sha256.slice(0,16)}…</td>
+      <td><button class="primary" onclick="createJob(${b.id})">生成交付文件</button></td>
+    </tr>`).join("");
+
+  // 任务区
+  document.getElementById("jobRows").innerHTML = s.jobs.map(j => {
+    const active = (j.status === "running" || j.status === "paused" || j.status === "publishing");
+    const pct = j.progress_pct || 0;
+    let dl = "—";
+    if (j.status === "published" && j.download_url)
+      dl = `<a class="dl" href="${j.download_url}">下载 SQLite</a>`;
+    else if (j.status === "revoked")
+      dl = '<span class="muted">链接已失效</span>';
+    const btns = [];
+    if (j.status === "running") btns.push(`<button onclick="pauseJob(${j.id})">暂停</button>`);
+    if (j.status === "paused") btns.push(`<button class="primary" onclick="resumeJob(${j.id})">继续</button>`);
+    if (j.status === "failed" || j.status === "revoked")
+      btns.push(`<button onclick="createJob(${j.backup_id})">用原备份重新生成</button>`);
+    return `<tr>
+      <td>${j.id}</td>
+      <td><code>${(s.backups.find(b=>b.id===j.backup_id)||{}).backup_code || j.backup_id}</code></td>
+      <td><span class="tag ${j.status}">${STATUS_LABEL[j.status] || j.status}</span></td>
+      <td>
+        ${active ? `<span class="bar"><i style="width:${pct}%"></i></span> ${pct}%` : "—"}
+        <div class="muted">${j.phase} · ${j.processed}/${j.total_rows} 行</div>
+      </td>
+      <td class="muted">${j.error || (j.sha256 ? "sha256:"+j.sha256.slice(0,12)+"…" : "")}</td>
+      <td>${dl}</td>
+      <td><div class="row">${btns.join("")}</div></td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="7" class="muted">暂无任务</td></tr>';
+}
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

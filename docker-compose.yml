@@ -1,0 +1,24 @@
+services:
+  delivery-app:
+    build: .
+    image: backup-delivery:latest
+    container_name: backup-delivery
+    ports:
+      - "8000:8000"
+    environment:
+      # 生成节奏调慢，便于在页面上观察/操作暂停与继续
+      BATCH_SIZE: "20"
+      BATCH_DELAY: "0.2"
+      # 故障注入开关：none / customers / numbers / verify（正常发布保持 none）
+      FAIL_POINT: "none"
+    volumes:
+      - delivery-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/state', timeout=5)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  delivery-data:
