@@ -38,6 +38,22 @@
   code { background:#f0f2f5; padding:1px 6px; border-radius:4px; }
   a.dl { color:var(--pri); text-decoration:none; font-weight:600; }
   .chips span { display:inline-block; background:#f0f2f5; border-radius:999px; padding:3px 10px; margin:0 6px 6px 0; font-size:12px; }
+  .tag.standby { background:#fff3e0; color:#e8590c; }
+  .tag.primary { background:#dafbe1; color:var(--ok); }
+  .tag.running   { background:#ddf4ff; color:#0969da; }
+  .tag.paused    { background:#fff8c5; color:var(--warn); }
+  .tag.committing{ background:#f3e8ff; color:#8250df; }
+  .tag.completed { background:#dafbe1; color:var(--ok); }
+  .tag.failed    { background:#ffebe9; color:var(--err); }
+  .num-row { display:flex; gap:8px; margin-bottom:6px; align-items:center; }
+  .num-row input { min-width:0; flex:1; }
+  .num-row select { min-width:110px; }
+  .num-row button { padding:6px 10px; }
+  .kv { font-size:13px; color:#52606d; }
+  .kv b { color:#1f2933; }
+  .danger { background:#fff5f5; color:var(--err); border-color:#f3b4ab; }
+  label.chk { font-size:13px; display:inline-flex; gap:6px; align-items:center; min-width:0; }
+  label.chk input { min-width:0; width:auto; }
 </style>
 </head>
 <body>
@@ -70,7 +86,69 @@
   </section>
 
   <section class="card">
-    <h2>3. 交付任务</h2>
+    <h2>3. 主备回切演练（号码库）</h2>
+    <p class="kv" style="margin-top:0">
+      主库 <code id="fbPrimaryPath"></code> 与备库 <code id="fbStandbyPath"></code>
+      由同一份内置备份 <b id="fbSourceCode"></b> 复制而成，备库预置了 3 个客户的号码差异；
+      初始由备库接管。所有查号、保存、清空都作用于<strong>当前在用库</strong>。
+    </p>
+    <div class="row" style="margin-bottom:10px">
+      <span>当前在用库：</span><span id="fbActiveTag" class="tag">—</span>
+      <span class="muted" id="fbActivePath"></span>
+      <span class="muted" id="fbStateUpdated"></span>
+    </div>
+
+    <h3 style="font-size:14px;margin:14px 0 8px">3.1 按客户查号 / 保存整组号码 / 清空</h3>
+    <div class="row">
+      <input id="fbQueryCode" placeholder="客户编号，如 C0002">
+      <button class="primary" onclick="fbQuery()">查号</button>
+    </div>
+    <div id="fbQueryMsg" class="msg"></div>
+    <div id="fbEditor" style="display:none; margin-top:10px; border-top:1px solid var(--bd); padding-top:10px">
+      <div class="kv" style="margin-bottom:8px">
+        客户 <b id="fbEditCode"></b>（<span id="fbEditName"></span> · <span id="fbEditRegion"></span>）
+        ——整组替换：保存即覆盖在用库该客户的全部号码
+      </div>
+      <div id="fbNumberRows"></div>
+      <div class="row">
+        <button onclick="fbAddRow()">+ 增加号码</button>
+        <button class="primary" onclick="fbSave()">保存整组号码</button>
+        <button class="danger" onclick="fbClear()">清空该客户号码</button>
+      </div>
+      <div id="fbSaveMsg" class="msg"></div>
+    </div>
+
+    <h3 style="font-size:14px;margin:16px 0 8px">3.2 回切（把备库代班期间的更正带回主库）</h3>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="fbSimulateFail"> 模拟回切提交失败（整批撤销，备库继续）</label>
+      <button class="primary" id="fbStartBtn" onclick="fbStartFailback()">开始回切</button>
+      <button id="fbPauseBtn" style="display:none" onclick="fbPauseFailback()">暂缓</button>
+      <button class="primary" id="fbResumeBtn" style="display:none" onclick="fbResumeFailback()">继续回切</button>
+    </div>
+    <div id="fbRunBox" style="display:none; margin-top:10px">
+      <div class="row">
+        <span id="fbRunTag" class="tag">—</span>
+        <span class="bar"><i id="fbRunBar" style="width:0%"></i></span>
+        <span id="fbRunPct" class="muted"></span>
+        <span class="muted" id="fbRunCount"></span>
+      </div>
+      <div id="fbRunMsg" class="msg"></div>
+      <p class="muted" style="margin-bottom:0">
+        回切只更新接管以来更正过的客户，按最后一次成功保存的整组号码写入主库（清空也带回）。
+        可在读到部分更正后暂缓，期间仍可在备库查号、保存/清空，继续后新更正自动纳入本批次。
+        主库整批提交成功后，查询与后续写入才切到主库；失败则主库整批撤销、备库继续在用，可再次回切。
+      </p>
+    </div>
+
+    <h3 style="font-size:14px;margin:16px 0 8px">3.3 更正台账（每个客户保留最后一次成功保存的整组号码）</h3>
+    <table>
+      <thead><tr><th>客户编号</th><th>整组号码（空=已清空）</th><th>保存次数</th><th>最后保存时间</th></tr></thead>
+      <tbody id="fbCorrectionRows"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>4. 交付任务</h2>
     <table>
       <thead><tr>
         <th>#</th><th>备份</th><th>状态</th><th>阶段/进度</th><th>信息</th><th>下载</th><th>操作</th>
@@ -178,8 +256,169 @@ async function refresh() {
   }).join("") || '<tr><td colspan="7" class="muted">暂无任务</td></tr>';
 }
 
+// ================= 主备回切演练 =================
+const FB_RUN_LABEL = {running:"回切中", paused:"已暂缓", committing:"提交中",
+  completed:"回切完成", failed:"回切失败（已撤销）"};
+let fbEditing = null;   // 当前正在编辑号码的客户编号
+
+function fbShow(id, text, ok=true) {
+  const el = document.getElementById(id);
+  el.textContent = text;
+  el.className = "msg " + (ok ? "ok" : "err");
+}
+
+async function fbQuery() {
+  const code = document.getElementById("fbQueryCode").value.trim();
+  if (!code) { fbShow("fbQueryMsg", "请输入客户编号", false); return; }
+  try {
+    const d = await api(`/api/failover/customers/${encodeURIComponent(code)}`);
+    fbShow("fbQueryMsg",
+      `在${d.active_role === "standby" ? "备库" : "主库"}（在用库）查到 ${code}，共 ${d.numbers.length} 个号码`);
+    fbEditing = d.customer.customer_code;
+    document.getElementById("fbEditor").style.display = "block";
+    document.getElementById("fbEditCode").textContent = d.customer.customer_code;
+    document.getElementById("fbEditName").textContent = d.customer.name;
+    document.getElementById("fbEditRegion").textContent = d.customer.region;
+    const box = document.getElementById("fbNumberRows");
+    box.innerHTML = "";
+    d.numbers.forEach(n => fbAddRow(n.phone_number, n.number_type));
+    if (!d.numbers.length) fbAddRow("", "mobile");
+  } catch (e) {
+    fbShow("fbQueryMsg", e.message, false);
+    document.getElementById("fbEditor").style.display = "none";
+    fbEditing = null;
+  }
+}
+
+function fbAddRow(phone="", ntype="mobile") {
+  const box = document.getElementById("fbNumberRows");
+  const row = document.createElement("div");
+  row.className = "num-row";
+  row.innerHTML = `
+    <input class="fb-phone" placeholder="号码" value="${phone.replace(/"/g,"&quot;")}">
+    <select class="fb-type">
+      <option value="mobile" ${ntype==="mobile"?"selected":""}>mobile（主号）</option>
+      <option value="backup" ${ntype==="backup"?"selected":""}>backup（备用）</option>
+    </select>
+    <button onclick="this.parentElement.remove()">删除</button>`;
+  box.appendChild(row);
+}
+
+function fbCollectNumbers() {
+  return [...document.querySelectorAll("#fbNumberRows .num-row")].map(row => ({
+    phone_number: row.querySelector(".fb-phone").value.trim(),
+    number_type: row.querySelector(".fb-type").value,
+  })).filter(n => n.phone_number);
+}
+
+async function fbSave() {
+  if (!fbEditing) return;
+  const numbers = fbCollectNumbers();
+  if (!numbers.length) {
+    fbShow("fbSaveMsg", "号码为空请使用“清空该客户号码”", false); return;
+  }
+  try {
+    const d = await api("/api/failover/numbers", "POST",
+      {customer_code: fbEditing, numbers});
+    fbShow("fbSaveMsg",
+      `已在${d.active_role === "standby" ? "备库" : "主库"}保存 ${d.customer_code} 的整组号码（${d.numbers.length} 个），更正台账已更新`);
+    fbRefresh();
+  } catch (e) { fbShow("fbSaveMsg", e.message, false); }
+}
+
+async function fbClear() {
+  if (!fbEditing) return;
+  if (!confirm(`确认清空 ${fbEditing} 在当前在用库的全部号码？该操作会作为更正带回主库。`)) return;
+  try {
+    const d = await api("/api/failover/numbers/clear", "POST",
+      {customer_code: fbEditing});
+    fbShow("fbSaveMsg",
+      `已清空 ${d.customer_code} 的号码（${d.active_role === "standby" ? "备库" : "主库"}），回切时将同步清空主库`);
+    document.getElementById("fbNumberRows").innerHTML = "";
+    fbAddRow("", "mobile");
+    fbRefresh();
+  } catch (e) { fbShow("fbSaveMsg", e.message, false); }
+}
+
+async function fbStartFailback() {
+  const simulate = document.getElementById("fbSimulateFail").checked;
+  try {
+    await api("/api/failover/failback", "POST", {simulate_fail: simulate});
+    fbRefresh();
+  } catch (e) { alert(e.message); }
+}
+async function fbPauseFailback() {
+  const run = fbState && fbState.run;
+  try { await api(`/api/failover/failback/${run.id}/pause`, "POST"); fbRefresh(); }
+  catch (e) { alert(e.message); }
+}
+async function fbResumeFailback() {
+  const run = fbState && fbState.run;
+  try { await api(`/api/failover/failback/${run.id}/resume`, "POST"); fbRefresh(); }
+  catch (e) { alert(e.message); }
+}
+
+let fbState = null;
+async function fbRefresh() {
+  let s;
+  try { s = (await api("/api/failover/state")); } catch (e) { return; }
+  fbState = s;
+  if (!s.initialized) return;
+
+  const roleLabel = s.active_role === "standby" ? "备库（接管中）" : "主库（已回切）";
+  const tag = document.getElementById("fbActiveTag");
+  tag.textContent = roleLabel;
+  tag.className = "tag " + s.active_role;
+  document.getElementById("fbActivePath").textContent = s.active_db;
+  document.getElementById("fbStateUpdated").textContent = "状态更新于 " + s.updated_at;
+  document.getElementById("fbPrimaryPath").textContent = s.primary_path;
+  document.getElementById("fbStandbyPath").textContent = s.standby_path;
+  document.getElementById("fbSourceCode").textContent = s.source_code;
+
+  // 回切控制区
+  const run = s.run;
+  const runBox = document.getElementById("fbRunBox");
+  const startBtn = document.getElementById("fbStartBtn");
+  const pauseBtn = document.getElementById("fbPauseBtn");
+  const resumeBtn = document.getElementById("fbResumeBtn");
+  const runActive = run && ["running", "paused", "committing"].includes(run.status);
+  startBtn.disabled = runActive || s.active_role === "primary";
+  startBtn.title = s.active_role === "primary" ? "已回切到主库" : "";
+  pauseBtn.style.display = run && run.status === "running" ? "inline-block" : "none";
+  resumeBtn.style.display = run && run.status === "paused" ? "inline-block" : "none";
+  if (run) {
+    runBox.style.display = "block";
+    const runTag = document.getElementById("fbRunTag");
+    runTag.textContent = FB_RUN_LABEL[run.status] || run.status;
+    runTag.className = "tag " + run.status;
+    document.getElementById("fbRunBar").style.width = run.progress_pct + "%";
+    document.getElementById("fbRunPct").textContent = run.progress_pct + "%";
+    document.getElementById("fbRunCount").textContent =
+      `已应用 ${run.applied_items}/${run.total_items} 个客户` +
+      (run.simulate_fail ? " · 本次开启失败模拟" : "");
+    const runMsg = document.getElementById("fbRunMsg");
+    if (run.error) { runMsg.textContent = run.error; runMsg.className = "msg err"; }
+    else if (run.status === "completed") {
+      runMsg.textContent = "主库已按最后一次成功保存的整组号码更新，在用库已切换为主库。";
+      runMsg.className = "msg ok";
+    } else { runMsg.textContent = ""; runMsg.className = "msg"; }
+  }
+
+  // 更正台账
+  document.getElementById("fbCorrectionRows").innerHTML = s.corrections.map(c => `
+    <tr>
+      <td><code>${c.customer_code}</code>${c.is_clear ? ' <span class="tag failed">清空</span>' : ""}</td>
+      <td>${c.is_clear ? '<span class="muted">（无号码，回切将清空主库）</span>' :
+        c.numbers.map(n => `<span class="chips" style="display:inline-block;margin:0 4px 4px 0"><span>${n.phone_number} · ${n.number_type}</span></span>`).join("")}</td>
+      <td>${c.updated_count}</td>
+      <td class="muted">${c.updated_at}</td>
+    </tr>`).join("") ||
+    '<tr><td colspan="4" class="muted">暂无更正：在上方查号并保存/清空后，将记录到台账并在回切时带回主库</td></tr>';
+}
+
 refresh();
-setInterval(refresh, 1000);
+fbRefresh();
+setInterval(() => { refresh(); fbRefresh(); }, 1000);
 </script>
 </body>
 </html>

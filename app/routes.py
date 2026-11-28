@@ -1,4 +1,4 @@
-"""Flask 路由：页面、注册注销、生成控制（暂停/继续）、安全下载。"""
+"""Flask 路由：页面、注册注销、生成控制（暂停/继续）、安全下载、主备回切演练。"""
 import os
 
 from flask import (Blueprint, jsonify, render_template, request,
@@ -6,8 +6,22 @@ from flask import (Blueprint, jsonify, render_template, request,
 
 from .database import get_conn
 from .engine import manager, ACTIVE_STATUSES
+from .failover import (failover_manager, FailoverError,
+                       FailoverValidationError, FailoverNotFoundError,
+                       FailoverConflictError)
 
 bp = Blueprint("main", __name__)
+
+
+def _failover_status(exc):
+    """把演练异常映射为对应 HTTP 状态码。"""
+    if isinstance(exc, FailoverNotFoundError):
+        return 404
+    if isinstance(exc, FailoverConflictError):
+        return 409
+    if isinstance(exc, FailoverValidationError):
+        return 400
+    return 400
 
 
 def _job_to_dict(row):
@@ -45,7 +59,8 @@ def state():
             "SELECT customer_code FROM deregistered_customers ORDER BY id")]
         jobs = [_job_to_dict(r) for r in conn.execute(
             "SELECT * FROM jobs ORDER BY id DESC")]
-    return jsonify(backups=backups, deregistered=deregistered, jobs=jobs)
+    return jsonify(backups=backups, deregistered=deregistered, jobs=jobs,
+                   failover=failover_manager.get_state())
 
 
 @bp.post("/api/deregister")
@@ -128,3 +143,71 @@ def download(token):
                      mimetype="application/x-sqlite3")
     resp.headers["X-Content-SHA256"] = checksum or ""
     return resp
+
+
+# ================= 主备回切演练 =================
+
+@bp.get("/api/failover/state")
+def failover_state():
+    return jsonify(failover_manager.get_state())
+
+
+@bp.get("/api/failover/customers/<customer_code>")
+def failover_query(customer_code):
+    try:
+        result = failover_manager.query_customer(customer_code)
+    except FailoverError as exc:
+        return jsonify(error=str(exc)), _failover_status(exc)
+    return jsonify(ok=True, **result)
+
+
+@bp.post("/api/failover/numbers")
+def failover_save():
+    data = request.get_json(silent=True) or {}
+    code = (data.get("customer_code") or "").strip()
+    numbers = data.get("numbers") or []
+    try:
+        result = failover_manager.save_numbers(code, numbers, clear=False)
+    except FailoverError as exc:
+        return jsonify(error=str(exc)), _failover_status(exc)
+    return jsonify(ok=True, **result)
+
+
+@bp.post("/api/failover/numbers/clear")
+def failover_clear():
+    data = request.get_json(silent=True) or {}
+    code = (data.get("customer_code") or "").strip()
+    try:
+        result = failover_manager.save_numbers(code, [], clear=True)
+    except FailoverError as exc:
+        return jsonify(error=str(exc)), _failover_status(exc)
+    return jsonify(ok=True, **result)
+
+
+@bp.post("/api/failover/failback")
+def failover_start_failback():
+    data = request.get_json(silent=True) or {}
+    simulate = bool(data.get("simulate_fail"))
+    try:
+        run_id = failover_manager.start_failback(simulate_fail=simulate)
+    except FailoverError as exc:
+        return jsonify(error=str(exc)), _failover_status(exc)
+    return jsonify(ok=True, run_id=run_id)
+
+
+@bp.post("/api/failover/failback/<int:run_id>/pause")
+def failover_pause(run_id):
+    try:
+        failover_manager.pause_failback(run_id)
+    except FailoverError as exc:
+        return jsonify(error=str(exc)), _failover_status(exc)
+    return jsonify(ok=True)
+
+
+@bp.post("/api/failover/failback/<int:run_id>/resume")
+def failover_resume(run_id):
+    try:
+        failover_manager.resume_failback(run_id)
+    except FailoverError as exc:
+        return jsonify(error=str(exc)), _failover_status(exc)
+    return jsonify(ok=True)

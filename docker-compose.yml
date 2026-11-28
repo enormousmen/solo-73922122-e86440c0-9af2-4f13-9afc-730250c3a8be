@@ -11,6 +11,8 @@ services:
       BATCH_DELAY: "0.2"
       # 故障注入开关：none / customers / numbers / verify（正常发布保持 none）
       FAIL_POINT: "none"
+      # 回切演练：逐客户写入停顿，便于观察“暂缓/继续”与部分更正进度
+      FAILOVER_BATCH_DELAY: "0.3"
     volumes:
       - delivery-data:/data
     restart: unless-stopped
